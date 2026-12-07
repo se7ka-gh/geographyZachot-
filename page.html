@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<script>(function(){function fmt(a){if(a instanceof Error)return a.message;if(typeof a==="object"&&a!==null){try{return JSON.stringify(a)}catch(e){return String(a)}}return String(a)}function send(t,m,l){try{parent.postMessage({__stc:1,type:t,msg:m,line:l},"*")}catch(e){}}["log","info","warn","error"].forEach(function(m){var o=console[m];console[m]=function(){send(m,Array.prototype.map.call(arguments,fmt).join(" "));if(o)o.apply(console,arguments)}});window.addEventListener("error",function(e){send("error",e.message,e.lineno)});window.addEventListener("unhandledrejection",function(e){send("error","Promise: "+fmt(e.reason))});})();</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Зачёт по странам Европы</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root{ --line:#e3e7ec; --ink:#1c2430; --muted:#68798d; }
+  *{ box-sizing:border-box; }
+  html,body{ height:100%; margin:0; padding:0; overflow:hidden; }
+  body{ background:#fff; color:var(--ink);
+        font:16px/1.5 "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif; }
+
+  /* Карта во весь экран, без рамок */
+  #map{ position:fixed; inset:0; border:none; border-radius:0; background:#fff; }
+  .leaflet-container{ background:#fff; font:inherit; }
+
+  /* Плавающие островки: можно перетаскивать мышью/пальцем */
+  .island{ position:fixed; z-index:1100; cursor:grab; touch-action:none;
+           user-select:none; -webkit-user-select:none; }
+  .island.dragging{ cursor:grabbing; }
+
+  /* Островок 1: ровно две половины — назад и вперёд */
+  .nav-island{ display:flex; width:230px; border-radius:12px; overflow:hidden;
+               background:#fff; border:1px solid var(--line);
+               box-shadow:0 6px 24px rgba(28,36,48,.16); }
+  .nav-island .half{ flex:1 1 50%; border:none; background:transparent; padding:11px 0;
+                     font:inherit; font-size:14px; color:var(--ink); cursor:pointer; }
+  .nav-island .half + .half{ border-left:1px solid var(--line); }
+  .nav-island .half:hover{ background:#f4f6f9; }
+  .nav-island .half:active{ background:#eaeef3; }
+
+  /* Островок 2: прозрачный, только название страны */
+  .name-island{ background:transparent; border:none; box-shadow:none; padding:4px 8px; }
+  .country-name{ font-size:30px; font-weight:600; letter-spacing:.2px; color:var(--ink);
+                 white-space:nowrap;
+                 text-shadow:0 1px 0 #fff, 0 0 6px #fff, 0 0 14px rgba(255,255,255,.9); }
+
+  /* Кнопка "по размеру страны" в стиле Leaflet (+/-) */
+  .leaflet-bar a svg{ vertical-align:middle; }
+
+  .status{ position:fixed; bottom:14px; left:50%; transform:translateX(-50%); z-index:1100;
+           margin:0; background:#fff; border:1px solid var(--line); border-radius:10px;
+           padding:8px 14px; color:var(--muted); font-size:14px; text-align:center; }
+  .status[hidden]{ display:none; }
+  .btn{ appearance:none; border:1px solid #d5dbe2; background:#fff; color:var(--ink); border-radius:10px;
+        padding:7px 13px; font:inherit; font-size:14px; cursor:pointer; }
+  .btn:hover{ background:#f4f6f9; }
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<!-- Островок 1: навигация, две равные половины -->
+<div id="navIsland" class="island nav-island">
+  <button id="prev" class="half" type="button">← Назад</button>
+  <button id="next" class="half" type="button">Вперёд →</button>
+</div>
+
+<!-- Островок 2: прозрачный, только название -->
+<div id="nameIsland" class="island name-island">
+  <div id="countryName" class="country-name">—</div>
+</div>
+
+<p id="statusWrap" class="status"><span id="status">Загрузка карты…</span>
+  <button id="retry" class="btn" type="button" hidden>Повторить</button></p>
+
+<script>
+(function(){
+'use strict';
+
+/* Порядок — как в таблице с занятия:
+   Западная → Восточная → Северная → Южная → Частично в Европе.
+   Формат: [ISO2, название, столица, английское имя, регион] */
+const COUNTRIES=[
+ /* Западная Европа */
+ ['AT','Австрия','Вена','Austria','Западная Европа'],
+ ['BE','Бельгия','Брюссель','Belgium','Западная Европа'],
+ ['GB','Великобритания','Лондон','United Kingdom','Западная Европа'],
+ ['DE','Германия','Берлин','Germany','Западная Европа'],
+ ['IE','Ирландия','Дублин','Ireland','Западная Европа'],
+ ['LI','Лихтенштейн','Вадуц','Liechtenstein','Западная Европа'],
+ ['LU','Люксембург','Люксембург','Luxembourg','Западная Европа'],
+ ['MC','Монако','Монако','Monaco','Западная Европа'],
+ ['NL','Нидерланды','Амстердам','Netherlands','Западная Европа'],
+ ['FR','Франция','Париж','France','Западная Европа'],
+ ['CH','Швейцария','Берн','Switzerland','Западная Европа'],
+ /* Восточная Европа */
+ ['BY','Беларусь','Минск','Belarus','Восточная Европа'],
+ ['BG','Болгария','София','Bulgaria','Восточная Европа'],
+ ['HU','Венгрия','Будапешт','Hungary','Восточная Европа'],
+ ['MD','Молдавия','Кишинёв','Moldova','Восточная Европа'],
+ ['PL','Польша','Варшава','Poland','Восточная Европа'],
+ ['RO','Румыния','Бухарест','Romania','Восточная Европа'],
+ ['UA','Украина','Киев','Ukraine','Восточная Европа'],
+ ['CZ','Чехия','Прага','Czech Republic','Восточная Европа'],
+ ['SK','Словакия','Братислава','Slovakia','Восточная Европа'],
+ /* Северная Европа */
+ ['DK','Дания','Копенгаген','Denmark','Северная Европа'],
+ ['IS','Исландия','Рейкьявик','Iceland','Северная Европа'],
+ ['LV','Латвия','Рига','Latvia','Северная Европа'],
+ ['LT','Литва','Вильнюс','Lithuania','Северная Европа'],
+ ['NO','Норвегия','Осло','Norway','Северная Европа'],
+ ['FI','Финляндия','Хельсинки','Finland','Северная Европа'],
+ ['EE','Эстония','Таллин','Estonia','Северная Европа'],
+ ['SE','Швеция','Стокгольм','Sweden','Северная Европа'],
+ /* Южная Европа */
+ ['AL','Албания','Тирана','Albania','Южная Европа'],
+ ['AD','Андорра','Андорра-ла-Велья','Andorra','Южная Европа'],
+ ['BA','Босния и Герцеговина','Сараево','Bosnia and Herzegovina','Южная Европа'],
+ ['VA','Ватикан','Ватикан','Vatican City','Южная Европа'],
+ ['GR','Греция','Афины','Greece','Южная Европа'],
+ ['CY','Кипр','Никосия','Cyprus','Южная Европа'],
+ ['ES','Испания','Мадрид','Spain','Южная Европа'],
+ ['IT','Италия','Рим','Italy','Южная Европа'],
+ ['MK','Македония','Скопье','Macedonia','Южная Европа'],
+ ['MT','Мальта','Валлетта','Malta','Южная Европа'],
+ ['PT','Португалия','Лиссабон','Portugal','Южная Европа'],
+ ['SM','Сан-Марино','Сан-Марино','San Marino','Южная Европа'],
+ ['RS','Сербия','Белград','Serbia','Южная Европа'],
+ ['SI','Словения','Любляна','Slovenia','Южная Европа'],
+ ['HR','Хорватия','Загреб','Croatia','Южная Европа'],
+ ['ME','Черногория','Подгорица','Montenegro','Южная Европа'],
+ /* Частично в Европе */
+ ['AZ','Азербайджан','Баку','Azerbaijan','Частично в Европе'],
+ ['GE','Грузия','Тбилиси','Georgia','Частично в Европе'],
+ ['KZ','Казахстан','Астана','Kazakhstan','Частично в Европе'],
+ ['RU','Россия','Москва','Russia','Частично в Европе'],
+ ['TR','Турция','Анкара','Turkey','Частично в Европе'],
+ ['AM','Армения','Ереван','Armenia','Частично в Европе']
+];
+const ALIAS={
+ CZ:['Czech Republic','Czechia'],
+ MK:['Macedonia','North Macedonia','Republic of North Macedonia'],
+ MD:['Moldova','Republic of Moldova'],
+ RU:['Russia','Russian Federation'],
+ GB:['United Kingdom','United Kingdom of Great Britain and Northern Ireland','Great Britain'],
+ VA:['Vatican','Vatican City','Holy See'],
+ BY:['Belarus','Belorussia'],
+ NL:['Netherlands','Kingdom of the Netherlands'],
+ BA:['Bosnia and Herzegovina','Bosnia-Herzegovina'],
+ TR:['Turkey','Türkiye','Turkiye'],
+ GE:['Georgia'], AZ:['Azerbaijan'], AM:['Armenia'], KZ:['Kazakhstan']
+};
+/* У России в GeoJSON один полигон до Тихого океана — центрируем по европейской части */
+const OVERRIDES={ RU:{ center:[55.7,37.6], bounds:[[49.4,19.3],[69.2,60.3]] } };
+
+const SOURCES=[
+ 'https://cdn.jsdelivr.net/gh/leakyMirror/map-of-europe@master/GeoJSON/europe.geojson',
+ 'https://raw.githubusercontent.com/leakyMirror/map-of-europe/master/GeoJSON/europe.geojson',
+ 'https://cdn.jsdelivr.net/gh/johan/world.geo.json@master/countries.geo.json'
+];
+
+const map=L.map('map',{ keyboard:false, minZoom:3, maxZoom:14, attributionControl:false });
+map.setView([55.0,15.0],4);
+
+/* Тайлы OSM не запрашиваются (сервер отдавал 403 Blocked): карта рисуется
+   векторными границами на белом фоне. */
+
+const CONTEXT_STYLE  ={color:'#c9cfd6', weight:1, fillColor:'#edf0f3', fillOpacity:1};
+const HIGHLIGHT_STYLE={color:'#2f6fce', weight:2, fillColor:'#8ab4f8', fillOpacity:0.5};
+
+const $=id=>document.getElementById(id);
+const nameEl=$('countryName'), statusEl=$('status'), statusWrap=$('statusWrap'),
+      retryBtn=$('retry'), prevBtn=$('prev'), nextBtn=$('next'),
+      navIsland=$('navIsland'), nameIsland=$('nameIsland');
+
+let items=[], idx=0, highlight=null, contextLayer=null;
+
+/* ---------- Кнопка "По размеру страны" рядом с +/- ---------- */
+function fitCurrent(){
+  const it=items[idx]; if(!it) return;
+  map.fitBounds(L.latLngBounds(it.bounds).pad(0.25),{animate:true,maxZoom:10});
+}
+const FitControl=L.Control.extend({
+  onAdd:function(){
+    const div=document.createElement('div');
+    div.className='leaflet-bar';
+    const a=document.createElement('a');
+    a.href='#'; a.title='По размеру страны'; a.setAttribute('role','button');
+    a.innerHTML='<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">'+
+      '<path d="M1.5 5.5v-4h4 M10.5 1.5h4v4 M14.5 10.5v4h-4 M5.5 14.5h-4v-4" '+
+      'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    L.DomEvent.disableClickPropagation(a);
+    L.DomEvent.on(a,'click',function(e){ L.DomEvent.preventDefault(e); fitCurrent(); });
+    div.appendChild(a);
+    return div;
+  }
+});
+map.addControl(new FitControl({position:'topleft'}));
+
+/* ---------- Перетаскиваемые островки ---------- */
+function placeIsland(el,x,y){
+  const w=el.offsetWidth, h=el.offsetHeight;
+  x=Math.max(6, Math.min(window.innerWidth -w-6, x));
+  y=Math.max(6, Math.min(window.innerHeight-h-6, y));
+  el.style.left=Math.round(x)+'px';
+  el.style.top =Math.round(y)+'px';
+}
+function defaultPositions(){
+  if(!navIsland._userPlaced)
+    placeIsland(navIsland,(window.innerWidth-navIsland.offsetWidth)/2, window.innerHeight-navIsland.offsetHeight-24);
+  if(!nameIsland._userPlaced)
+    placeIsland(nameIsland,(window.innerWidth-nameIsland.offsetWidth)/2, 16);
+}
+function makeDraggable(el,storeKey){
+  try{
+    const s=JSON.parse(localStorage.getItem(storeKey)||'null');
+    if(s && Number.isFinite(s.x) && Number.isFinite(s.y)){ el._userPlaced=true; placeIsland(el,s.x,s.y); }
+  }catch(e){}
+  /* подавляем клик, возникший сразу после перетаскивания */
+  el.addEventListener('click',function(e){
+    if(el._suppressUntil && Date.now()<el._suppressUntil){
+      el._suppressUntil=0; e.preventDefault(); e.stopPropagation();
+    }
+  },true);
+  /* Без setPointerCapture — иначе клик не долетает до кнопок */
+  el.addEventListener('pointerdown',function(e){
+    if(e.pointerType==='mouse' && e.button!==0) return;
+    const r=el.getBoundingClientRect();
+    const sx=e.clientX, sy=e.clientY, sl=r.left, st=r.top;
+    let dragging=false, moved=false;
+    function move(ev){
+      const dx=ev.clientX-sx, dy=ev.clientY-sy;
+      if(!dragging && Math.hypot(dx,dy)>4){
+        dragging=true; moved=true; el._userPlaced=true; el.classList.add('dragging');
+      }
+      if(dragging){ placeIsland(el, sl+dx, st+dy); }
+    }
+    function up(){
+      window.removeEventListener('pointermove',move);
+      window.removeEventListener('pointerup',up);
+      window.removeEventListener('pointercancel',up);
+      el.classList.remove('dragging');
+      if(moved){
+        el._suppressUntil=Date.now()+400;
+        const q=el.getBoundingClientRect();
+        try{ localStorage.setItem(storeKey, JSON.stringify({x:q.left,y:q.top})); }catch(err){}
+      }
+    }
+    window.addEventListener('pointermove',move);
+    window.addEventListener('pointerup',up);
+    window.addEventListener('pointercancel',up);
+  });
+}
+makeDraggable(navIsland,'island.nav');
+makeDraggable(nameIsland,'island.name');
+window.addEventListener('resize',function(){
+  [navIsland,nameIsland].forEach(function(el){
+    if(el._userPlaced){ const r=el.getBoundingClientRect(); placeIsland(el,r.left,r.top); }
+  });
+  defaultPositions();
+});
+
+/* ---------- Данные карты ---------- */
+function propName(p){ return p.NAME||p.name||p.ADMIN||p.admin||''; }
+function propISO(p){ return (p.ISO2||p.iso_a2||'').toUpperCase(); }
+function matchFeature(f,code,en){
+  const p=f.properties||{};
+  if(propISO(p)===code) return true;
+  const n=propName(p);
+  if(n===en) return true;
+  const al=ALIAS[code];
+  return !!al && al.indexOf(n)>=0;
+}
+/* Центр и границы — по САМОМУ большому полигону страны,
+   чтобы заморские территории (Гвиана, Азоры, Шпицберген) не уводили камеру */
+function mainPartInfo(f){
+  const g=f.geometry; if(!g) return null;
+  const polys = g.type==='Polygon' ? [g.coordinates]
+              : g.type==='MultiPolygon' ? g.coordinates : [];
+  let best=null, bestArea=-1;
+  for(const poly of polys){
+    const ring=poly[0]; if(!ring) continue;
+    let minLon=Infinity,maxLon=-Infinity,minLat=Infinity,maxLat=-Infinity;
+    for(const pt of ring){
+      const lon=pt[0], lat=pt[1];
+      if(lon<minLon)minLon=lon; if(lon>maxLon)maxLon=lon;
+      if(lat<minLat)minLat=lat; if(lat>maxLat)maxLat=lat;
+    }
+    const midLat=(minLat+maxLat)/2;
+    const area=(maxLat-minLat)*(maxLon-minLon)*Math.cos(midLat*Math.PI/180);
+    if(area>bestArea){ bestArea=area; best=[[minLat,minLon],[maxLat,maxLon]]; }
+  }
+  if(!best) return null;
+  return { center:[(best[0][0]+best[1][0])/2,(best[0][1]+best[1][1])/2], bounds:best };
+}
+async function loadGeoJSON(){
+  let lastErr;
+  for(const url of SOURCES){
+    try{
+      const r=await fetch(url,{mode:'cors'});
+      if(!r.ok) throw new Error('HTTP '+r.status);
+      return await r.json();
+    }catch(e){ lastErr=e; }
+  }
+  throw lastErr||new Error('load failed');
+}
+function buildItems(contextFeats, matchFeats){
+  if(contextLayer) map.removeLayer(contextLayer);
+  contextLayer=L.geoJSON({type:'FeatureCollection',features:contextFeats},
+                         {style:CONTEXT_STYLE, interactive:false}).addTo(map);
+  items=[];
+  for(const [code,ru,capital,en,region] of COUNTRIES){
+    const f=matchFeats.find(f=>matchFeature(f,code,en));
+    if(!f) continue;
+    let info=mainPartInfo(f)||{center:[52,15],bounds:[[49,4],[60,30]]};
+    if(OVERRIDES[code]) info=Object.assign({},info,OVERRIDES[code]);
+    items.push({code,ru,capital,region,feature:f,center:info.center,bounds:info.bounds});
+  }
+}
+
+/* ---------- Показ страны ---------- */
+function show(i){
+  if(!items.length) return;
+  idx=(i+items.length)%items.length;
+  const it=items[idx];
+  if(highlight) map.removeLayer(highlight);
+  highlight=L.geoJSON(it.feature,{style:HIGHLIGHT_STYLE, interactive:false}).addTo(map);
+  highlight.bringToFront();
+  /* Масштаб при переключении не сбрасывается — только панорамирование к центру страны */
+  map.setView(it.center, map.getZoom(), {animate:true});
+  nameEl.textContent=it.ru;
+  if(!nameIsland._userPlaced)
+    placeIsland(nameIsland,(window.innerWidth-nameIsland.offsetWidth)/2, 16);
+  /* Столица, регион и счётчик — в заголовок вкладки, чтобы не захламлять карту */
+  document.title=it.ru+' — '+it.capital+' · '+it.region+' · '+(idx+1)+'/'+items.length;
+}
+
+nextBtn.addEventListener('click',function(){ show(idx+1); });
+prevBtn.addEventListener('click',function(){ show(idx-1); });
+document.addEventListener('keydown',function(e){
+  if(e.target && e.target.tagName==='BUTTON') return;
+  if(e.key==='ArrowRight') show(idx+1);
+  else if(e.key==='ArrowLeft') show(idx-1);
+});
+
+async function boot(){
+  retryBtn.hidden=true;
+  statusWrap.hidden=false;
+  statusEl.textContent='Загрузка карты…';
+  try{
+    const gj=await loadGeoJSON();
+    let matchFeats=gj.features||[];
+    /* если каких-то стран нет в основном файле — добираем из запасных */
+    const isMissing=c=>!matchFeats.some(f=>matchFeature(f,c[0],c[3]));
+    for(let s=1; s<SOURCES.length && COUNTRIES.some(isMissing); s++){
+      try{
+        const r=await fetch(SOURCES[s],{mode:'cors'});
+        if(!r.ok) continue;
+        const g2=await r.json();
+        matchFeats=matchFeats.concat(g2.features||[]);
+      }catch(e){}
+    }
+    buildItems(gj.features||[], matchFeats);
+    if(!items.length) throw new Error('no countries matched');
+    statusWrap.hidden=true;
+    defaultPositions();
+    show(0);
+  }catch(err){
+    statusEl.textContent='Не удалось загрузить границы стран. Проверьте интернет и попробуйте ещё раз.';
+    retryBtn.hidden=false;
+  }
+}
+retryBtn.addEventListener('click',boot);
+defaultPositions();
+boot();
+})();
+</script>
+</body>
+</html>
